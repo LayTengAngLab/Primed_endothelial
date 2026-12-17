@@ -1,0 +1,1235 @@
+---
+title: "SOXF_TKD_scRNAseq_analysis"
+author: Anastasiia Masaltseva, Loh lab
+date: 06-24-2025
+format: html
+editor: visual
+---
+
+## Setup
+
+```{r}
+library(Seurat)
+library(patchwork)
+library(dplyr)
+library(hdf5r)
+library(htmltools)
+library(htmlwidgets)
+library(ggplot2)
+library(plotly)
+```
+
+## Load data
+
+```{r}
+#| label: Quality control function definition
+
+qc_seurat <- function(count_matrix, object_name) {
+  
+  counts_per_cell <- Matrix::colSums(count_matrix)
+  counts_per_gene <- Matrix::rowSums(count_matrix)
+  genes_per_cell <- Matrix::colSums(count_matrix>0)
+  cells_per_gene <- Matrix::rowSums(count_matrix>0)
+  
+  pdf_file <- paste0("out_qc_", object_name, ".pdf")
+  pdf(pdf_file, width = 10, height = 8)
+  
+  hist(log10(counts_per_cell + 1), main = 'Counts per cell', col = 'wheat')
+  hist(log10(genes_per_cell + 1), main = 'Genes per cell', col = 'wheat')
+  hist(log10(cells_per_gene + 1), main = 'Cells per gene', col = 'wheat')
+  plot(counts_per_cell, genes_per_cell, log = 'xy', col = 'wheat',
+       xlab = 'Counts per cell', ylab = 'Genes per cell', main = 'Scatter: Counts vs Genes')
+  plot(sort(genes_per_cell), log = 'y', type = 'l',
+       xlab = 'Cell (ordered)', ylab = 'Genes per cell', main = 'Ordered Genes per Cell')
+
+  dev.off()
+  
+}
+
+```
+
+```{r}
+#| label: Load & run quality control
+
+#Load counts matrices from 10x CellRanger runs and run quality control
+
+control_artery <- Read10X_h5("~/Library/CloudStorage/Box-Box/Loh_Lab_DropBox_Files/Kairos/Kairos SOXF CRISPRi/Kairos SU/Kairos SU analysis/AM_1_control_artery/raw_feature_bc_matrix.h5", use.names = TRUE, unique.features = TRUE)
+qc_seurat(control_artery, "control_artery")
+
+control_primed <- Read10X_h5("~/Library/CloudStorage/Box-Box/Loh_Lab_DropBox_Files/Kairos/Kairos SOXF CRISPRi/Kairos SU/Kairos SU analysis/AM_2_control_primed/raw_feature_bc_matrix.h5", use.names = TRUE, unique.features = TRUE)
+qc_seurat(control_primed, "control_primed")
+
+control_vein <- Read10X_h5("~/Library/CloudStorage/Box-Box/Loh_Lab_DropBox_Files/Kairos/Kairos SOXF CRISPRi/Kairos SU/Kairos SU analysis/AM_3_control_vein/raw_feature_bc_matrix.h5", use.names = TRUE, unique.features = TRUE)
+qc_seurat(control_vein, "control_vein")
+
+kd_artery <- Read10X_h5("~/Library/CloudStorage/Box-Box/Loh_Lab_DropBox_Files/Kairos/Kairos SOXF CRISPRi/Kairos SU/Kairos SU analysis/AM_4_KD_artery/raw_feature_bc_matrix.h5", use.names = TRUE, unique.features = TRUE)
+qc_seurat(kd_artery, "kd_artery")
+
+kd_primed <- Read10X_h5("~/Library/CloudStorage/Box-Box/Loh_Lab_DropBox_Files/Kairos/Kairos SOXF CRISPRi/Kairos SU/Kairos SU analysis/AM_5_KD_primed/raw_feature_bc_matrix.h5", use.names = TRUE, unique.features = TRUE)
+qc_seurat(kd_primed, "kd_primed")
+
+kd_vein <- Read10X_h5("~/Library/CloudStorage/Box-Box/Loh_Lab_DropBox_Files/Kairos/Kairos SOXF CRISPRi/Kairos SU/Kairos SU analysis/AM_6_KD_vein/raw_feature_bc_matrix.h5", use.names = TRUE, unique.features = TRUE)
+qc_seurat(kd_vein, "kd_vein")
+
+```
+
+# Pre-processing
+
+```{r}
+#| label: Pre-processing function definition
+
+#Make Seurat objects (pre-processing: keep only genes expressed in at least 3 cells and cells that express at least 200 genes; based on Satija lab Seurat vignettes (https://satijalab.org/seurat/articles/pbmc3k_tutorial); processing: based on vlnplot of features)
+
+preprocess_seurat <- function(count_matrix, object_name, min_cells = 3, min_features = 200,
+                              subset_nFeature_min = 3500, 
+                              subset_nFeature_max = 7000, 
+                              subset_percent_mt_min = 5,
+                              subset_percent_mt_max = 12) {
+  
+    # Create Seurat object
+  seurat_obj <- CreateSeuratObject(counts = count_matrix, 
+                                   min.cells = min_cells, 
+                                   min.features = min_features, 
+                                   project = object_name)
+  
+  # Calculate percent mitochondrial genes
+  seurat_obj[["percent.mt"]] <- PercentageFeatureSet(seurat_obj, pattern = "^MT-")
+
+  # Before filtering plots
+  vln_before <- VlnPlot(seurat_obj, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+  plot1_before <- FeatureScatter(seurat_obj, feature1 = "nCount_RNA", feature2 = "percent.mt")
+  plot2_before <- FeatureScatter(seurat_obj, feature1 = "nCount_RNA", feature2 = "nFeature_RNA")
+  scatter_before <- plot1_before + plot2_before
+
+  # Subsetting based on thresholds
+  # seurat_obj <- subset(seurat_obj, subset = nFeature_RNA > subset_nFeature_min &
+  #                                       percent.mt > subset_percent_mt_min &
+  #                                       percent.mt < subset_percent_mt_max)
+  
+  seurat_obj <- subset(seurat_obj, subset = nFeature_RNA < subset_nFeature_max &
+                                        nFeature_RNA > subset_nFeature_min &
+                                        percent.mt < subset_percent_mt_max)
+
+  # After filtering plots
+  vln_after <- VlnPlot(seurat_obj, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+  plot1_after <- FeatureScatter(seurat_obj, feature1 = "nCount_RNA", feature2 = "percent.mt")
+  plot2_after <- FeatureScatter(seurat_obj, feature1 = "nCount_RNA", feature2 = "nFeature_RNA")
+  scatter_after <- plot1_after + plot2_after
+
+  # Save all plots to pdf
+  
+  pdf_file <- paste0("out_preprocess_", object_name, ".pdf")
+  pdf(pdf_file, width = 12, height = 10)
+  print(vln_before)
+  print(scatter_before)
+  print(vln_after)
+  print(scatter_after)
+  dev.off()
+
+  # Return the filtered object
+  return(seurat_obj)
+  
+}
+```
+
+```{r}
+#| label: Pre-processing
+
+control_artery_seurat <- preprocess_seurat(control_artery, "control_artery",
+                              subset_nFeature_min = 3500,
+                              subset_nFeature_max = 7000,
+                              subset_percent_mt_max = 8)
+rm(control_artery)
+
+control_primed_seurat <- preprocess_seurat(control_primed, "control_primed",
+                              subset_nFeature_min = 4000,
+                              subset_nFeature_max = 7500,
+                              subset_percent_mt_max = 8)
+rm(control_primed)
+
+control_vein_seurat <- preprocess_seurat(control_vein, "control_vein",
+                              subset_nFeature_min = 3000,
+                              subset_nFeature_max = 6000,
+                              subset_percent_mt_max = 8)
+rm(control_vein)
+
+kd_artery_seurat <- preprocess_seurat(kd_artery, "kd_artery",
+                              subset_nFeature_min = 4000,
+                              subset_nFeature_max = 7500,
+                              subset_percent_mt_max = 8)
+rm(kd_artery)
+
+kd_primed_seurat <- preprocess_seurat(kd_primed, "kd_primed",
+                              subset_nFeature_min = 5000,
+                              subset_nFeature_max = 9000,
+                              subset_percent_mt_max = 8)
+rm(kd_primed)
+
+kd_vein_seurat <- preprocess_seurat(kd_vein, "kd_vein",
+                              subset_nFeature_min = 4000,
+                              subset_nFeature_max = 8000,
+                              subset_percent_mt_max = 8)
+rm(kd_vein)
+
+
+dim(control_artery_seurat)
+dim(control_primed_seurat)
+dim(control_vein_seurat)
+dim(kd_artery_seurat)
+dim(kd_primed_seurat)
+dim(kd_vein_seurat)
+
+```
+
+```{r}
+#| label: Normalization
+
+#Combine into a single Seurat object and normalize
+all_seurat <- merge(control_artery_seurat, y = c(control_primed_seurat, control_vein_seurat, kd_artery_seurat, kd_primed_seurat, kd_vein_seurat), add.cell.ids = c("Ctrl_artery", "Ctrl_primed", "Ctrl_vein", "KD_artery", "KD_primed", "KD_vein"))
+ 
+rm(control_artery_seurat)
+rm(control_primed_seurat)
+rm(control_vein_seurat)
+rm(kd_artery_seurat)
+rm(kd_primed_seurat)
+rm(kd_vein_seurat)
+
+VlnPlot(all_seurat, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+all_seurat <- NormalizeData(all_seurat)
+```
+
+```{r}
+#| label: Feature selection and scaling
+
+all_seurat <- FindVariableFeatures(all_seurat, nfeatures = 4000) 
+all.genes <- rownames(all_seurat)
+all_seurat <- ScaleData(all_seurat, features = all.genes)
+```
+
+```{r}
+#Perform PCA and non-linear dimensional reduction
+
+cols <- c('Ctrl artery' = "#EA3323", 'Ctrl primed' = "#7B659D", 'Ctrl vein' = "#681C6E",  'SOXF KD artery' = "#b92328", 'SOXF KD primed' = '#7B65FA', 'SOXF KD vein' = "#3C1E3C")
+
+new.sample.ids <- c("Ctrl artery", "Ctrl primed", "Ctrl vein", "SOXF KD artery", "SOXF KD primed", "SOXF KD vein")
+
+names(new.sample.ids) <- levels(all_seurat)
+all_seurat <- RenameIdents(all_seurat, new.sample.ids)
+
+all_seurat <- JoinLayers(all_seurat, assay = "RNA")
+
+all_seurat <- RunPCA(all_seurat, features = VariableFeatures(object=all_seurat))
+DimPlot(all_seurat, cols=cols, reduction = "pca")
+
+all_seurat <- RunUMAP(all_seurat, dims=1:40)
+DimPlot(all_seurat,  cols=cols, reduction = "umap")
+
+#all_seurat <- RunTSNE(all_seurat, dims=1:40)
+#DimPlot(all_seurat,  cols=cols, reduction = "tsne")
+
+
+```
+
+```{r}
+
+goi = c('CDH5', 'PECAM1', "ERG", "SOX17", "SOX7", "SOX18", "APLNR", "FLRT2", "NRP2", "NR2F2", "CXCR4", "DLL4", "PDGFRB")
+
+FeaturePlot(object = all_seurat,  
+            reduction="umap", 
+            label=TRUE,
+            order=FALSE,
+            features = goi, 
+            cols = c("lightgrey", "#0000FF"))
+
+DotPlot(object = all_seurat,  
+            features = goi)
+
+```
+
+## Cluster and filter out mesenchymal cells
+
+```{r}
+all_seurat <- FindNeighbors(all_seurat, dims = 1:10)
+all_seurat <- FindClusters(all_seurat, resolution = 0.1)
+
+DimPlot(all_seurat, reduction = "umap")
+
+cols <- c("Artery ctrl" = "#EA3323", "Primed ctrl" = "#7B659D", 'Vein ctrl' = "#681C6E",  "Artery SOXF KD" = "#EA9787", "Primed SOXF KD" = '#BCA5F1', "Vein SOXF KD" = "#C262AA", "Mesenchymal 1" = "#549E3F", "Mesenchymal 2" = "#549E3F", "Mesenchymal 3" = "#549E3F")
+
+
+cluster.identities <- c("0" = "Artery SOXF KD",
+                        "1" = "Primed ctrl",
+                        "2" = "Vein SOXF KD",
+                        "3" = "Primed SOXF KD",
+                        "4" = "Mesenchymal 1",
+                        "5" = "Mesenchymal 2",
+                        "6" = "Vein ctrl",
+                        "7" = "Artery ctrl",
+                        "8" = "Mesenchymal 3")
+
+
+names(cluster.identities) <- levels(all_seurat)
+all_seurat <- RenameIdents(all_seurat, cluster.identities)
+
+new.order <- c("Artery ctrl", "Primed ctrl", 'Vein ctrl', "Artery SOXF KD",  "Primed SOXF KD", "Vein SOXF KD", "Mesenchymal 1",  "Mesenchymal 2", "Mesenchymal 3")
+all_seurat@active.ident <- factor(Idents(all_seurat), levels = new.order)
+
+p <- DimPlot(all_seurat, cols=cols, reduction = "umap")
+p
+ggsave("K-SU_umap.tiff", plot = p, device = "tiff", dpi = 300, width = 8, height = 5, units = "in")
+
+```
+
+```{r}
+
+goi = c('PECAM1', "PKP2")
+
+p <- FeaturePlot(object = all_seurat,  
+            reduction="umap", 
+            order=FALSE,
+            features = goi, 
+            cols = c("lightgrey", "#0000FF"))
+
+p
+ggsave("K-SU_PECAM1_PKP2.tiff", plot = p, device = "tiff", dpi = 300, width = 9, height = 4, units = "in")
+
+```
+
+```{r}
+# Mesenchymal cluster markers
+
+cluster_mesenchyme_markers <- FindMarkers(all_seurat, ident.1 = c("Mesenchymal 1", "Mesenchymal 2", "Mesenchymal 3"), ident.2 = c("Artery SOXF KD", "Primed ctrl", "Vein SOXF KD", "Primed SOXF KD", "Vein ctrl", "Artery ctrl"), min.pct = 0.25)
+head(cluster_mesenchyme_markers, n = 200)
+cluster_mesenchyme_markers
+
+goi = c("PKP2", "SLC1A3", "HAND1")
+
+FeaturePlot(object = all_seurat,  
+            reduction="umap", 
+            label=TRUE,
+            order=FALSE,
+            features = goi, 
+            cols = c("lightgrey", "#0000FF"))
+```
+
+```{r}
+# subset endothelial clusters only
+ec_seurat <-subset(all_seurat, idents = c("Artery ctrl", "Primed ctrl", 'Vein ctrl', "Artery SOXF KD",  "Primed SOXF KD", "Vein SOXF KD"))
+
+
+#restore original idents
+Idents(ec_seurat) <- ec_seurat$orig.ident
+
+new.sample.ids <- c("Artery ctrl", "Primed ctrl", 'Vein ctrl', "Artery SOXF KD",  "Primed SOXF KD", "Vein SOXF KD")
+names(new.sample.ids) <- levels(ec_seurat)
+
+ec_seurat <- RenameIdents(ec_seurat, new.sample.ids)
+
+cols <- c("Artery ctrl" = "#EA3323", "Primed ctrl" = "#7B659D", 'Vein ctrl' = "#681C6E",  "Artery SOXF KD" = "#EA9787", "Primed SOXF KD" = '#BCA5F1', "Vein SOXF KD" = "#C262AA")
+
+p <- DimPlot(ec_seurat, cols=cols, reduction = "umap")
+p
+ggsave("K-SU_umap_EC_only.tiff", plot = p, device = "tiff", dpi = 300, width = 7, height = 5, units = "in")
+
+```
+
+```{r}
+#artery and veins only
+
+rm(all_seurat)
+
+av_seurat <-subset(ec_seurat, idents = c("Artery ctrl", 'Vein ctrl', "Artery SOXF KD", "Vein SOXF KD"))
+
+cols <- c("Artery ctrl" = "#EA3323",  'Vein ctrl' = "#681C6E",  "Artery SOXF KD" = "#EA9787", "Vein SOXF KD" = "#C262AA")
+
+av_seurat <- FindVariableFeatures(av_seurat, nfeatures = 4000) 
+av_seurat <- ScaleData(av_seurat, features = rownames(av_seurat))
+
+av_seurat <- RunPCA(av_seurat, features = VariableFeatures(object=av_seurat))
+av_seurat <- RunUMAP(av_seurat, dims=1:40)
+
+p <-DimPlot(av_seurat,  cols=cols, reduction = "umap")
+p
+ggsave("K-SU_umap_AV_only.tiff", plot = p, device = "tiff", dpi = 300, width = 7, height = 5, units = "in")
+
+goi = c("ERG", "CDH5", "PECAM1", "CXCR4", "DLL4", "APLNR")
+
+p <- VlnPlot(ec_seurat, 
+        features=goi, 
+        idents=c("Artery ctrl",  "Artery SOXF KD", 'Vein ctrl', "Vein SOXF KD"),
+        pt.size=0, 
+        cols=cols, 
+        ncol=3)
+p
+ggsave("K-SU_vln_AV_only.tiff", plot = p, device = "tiff", dpi = 300, width = 7.2, height = 6.5, units = "in")
+```
+
+```{r}
+goi = c("SOX17", "SOX7", "SOX18", 'CDH5', 'PECAM1', "ERG", "EGFL7","CXCR4", "DLL4", "APLNR", "FLRT2", "NRP2", "NR2F2", "NT5E", "BST2")
+
+goi = c("CD47", "MERTK", "AXL", "TYRO3", "TIMD4", "GAS6", "SCARB1", "MARCO", "PROS1", "CALR", "DDIT4", "ATF3","PPP1R15A")
+        
+goi = c("ATG5","ATG7", "ATG12", "TP53", "DRAM1", "MAP3K7", "BECN1", "CAPN1", "NFE2L2")
+        
+goi = c( "DRAM1", "CAPN1", "DCC", "RUNX1", "CFH", "CEBPA" , "GFI1", "GFI1B", "CD84")
+
+goi = c("PTPRB", "EDN1", "CD93", "JCAD", "ECSCR", "CALCRL", "SPARC", "ITGB1", "MEF2C", "FN1", "ROBO1", "FLRT2", "TJP1", "RDX")
+
+goi = c("GJA4", "S1PR1", "THBD", "PDGFB", "HSPG2", "CLDN5", "APOLD1", "VWF", "COL5A2", "THSD7A")
+
+
+p <- VlnPlot(ec_seurat, 
+        features=goi, 
+        idents=c("Artery ctrl",  "Artery SOXF KD", "Primed ctrl", "Primed SOXF KD", 'Vein ctrl', "Vein SOXF KD"),
+        pt.size=0, 
+        cols=cols, 
+        ncol=3)
+p
+#ggsave("K-SU_vln_EC_only.tiff", plot = p, device = "tiff", dpi = 300, width = 7, height = 15, units = "in")
+```
+
+## DEG
+
+```{r}
+# Full heatmap
+
+all_markers <- FindAllMarkers(all_seurat, only.pos = TRUE)
+all_markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1) %>%
+    slice_head(n = 10) %>%
+    ungroup() -> top10
+DoHeatmap(all_seurat, features = top10$gene) + NoLegend()
+```
+
+### Artery
+
+```{r}
+
+seurat_artery_sub <- subset(ec_seurat, idents = c("Artery ctrl", "Artery SOXF KD"))
+
+seurat_artery_sub <- ScaleData(seurat_artery_sub, features = all.genes)
+
+artery_markers <- FindMarkers(seurat_artery_sub, 
+                              ident.1 = "Artery ctrl",
+                              ident.2 = "Artery SOXF KD")
+
+
+# save DEGs
+write.csv(artery_markers, "K-SU_artery_markers.csv")
+
+top_artery_genes <- head(rownames(artery_markers[order(artery_markers$p_val_adj), ]), 20)
+
+DoHeatmap(seurat_artery_sub, 
+          features = top_artery_genes) + 
+          NoLegend() +
+          scale_fill_gradient2(high="#A32C31", mid="white", low="#709EC6", midpoint=0) +  # custom colors
+          theme(legend.position = "right")    
+
+# Add a column for significance
+artery_markers$gene <- rownames(artery_markers)
+artery_markers$significance <- "Not Sig"
+artery_markers$significance[artery_markers$p_val < 0.05 & artery_markers$avg_log2FC > 1.5] <- "Up"
+artery_markers$significance[artery_markers$p_val < 0.05 & artery_markers$avg_log2FC < -1.5] <- "Down"
+
+# Volcano plot
+cap_value <- 300
+artery_markers$y_plot <- pmin(-log10(artery_markers$p_val), cap_value)
+artery_markers$is_capped <- -log10(artery_markers$p_val) > cap_value
+
+artery_markers
+
+#====================================================================================
+
+
+p <- ggplot(artery_markers, aes(x = avg_log2FC, y = y_plot, color = significance)) +
+  geom_point(data = subset(artery_markers, !is_capped), alpha = 0.6) +
+  geom_point(data = subset(artery_markers, is_capped), shape = 25, fill = "white", size = 2) +  # ▼ triangle
+  scale_color_manual(values = c("Up" = "#EA3323", "Down" = "#EA9787", "Not Sig" = "gray")) +
+  labs(
+    x = "Log2 Fold Change",
+    y = "-Log10 P-Value"
+  ) +
+  coord_cartesian(ylim = c(0, cap_value + 20), xlim = c(-12,12)) +  # Extra space for triangles
+  theme_classic(base_size = 14) +
+  theme(
+    panel.grid = element_blank(),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black"),
+    axis.text = element_text(color = "black"),
+    plot.title = element_text(hjust = 0.5)
+  )
+
+
+p
+
+ggsave("K-SU_artery_volcano.tiff", plot = p, device = "tiff", dpi = 300, width = 7, height = 4, units = "in")
+
+#====================================================================================
+# Plotly for data exploration
+
+# Select top 5 positive and top 5 negative fold change genes
+top_up <- artery_markers[with(artery_markers, order(-avg_log2FC, p_val_adj)), ][1:10, ]
+top_down <- artery_markers[with(artery_markers, order(avg_log2FC, p_val_adj)), ][1:10, ]
+top_peaks <- rbind(top_up, top_down)
+
+color_map <- c("Up" = "#EA3323", "Down" = "#EA9787", "Not Sig" = "gray")
+
+# Create annotations — use y_plot for placement
+annotations <- list()
+for (i in seq_len(nrow(top_peaks))) {
+  m <- top_peaks[i, ]
+  annotations[[i]] <- list(
+    x = m[["avg_log2FC"]],
+    y = min(-log10(m[["p_val_adj"]]), cap_value),  # use capped y
+    text = rownames(m),
+    xref = "x",
+    yref = "y",
+    showarrow = TRUE,
+    arrowhead = 2,
+    ax = 20,
+    ay = -40
+  )
+}
+
+# Create the plot
+p <- plot_ly(
+  data = artery_markers,
+  x = ~avg_log2FC,
+  y = ~y_plot,
+  text = ~rownames(artery_markers),
+  type = "scatter",
+  color = ~significance,
+  colors = color_map,
+  mode = "markers",
+  marker = list(size = 6)
+) %>%
+  layout(
+    annotations = annotations,
+    yaxis = list(title = "-Log10 Adjusted P-Value", range = c(0, cap_value + 10)),
+    xaxis = list(title = "Log2 Fold Change")
+  )
+
+p
+
+artery_markers[c("GJA4", "UNC5B", "DLL4", "MECOM", "EFNB2", "EPAS1", "CXCR4", "IGFBP3", "SEMA3G", "THBD"),]
+```
+
+### Veins
+
+```{r}
+seurat_vein_sub <- subset(ec_seurat, idents = c("Vein ctrl", "Vein SOXF KD"))
+
+seurat_vein_sub <- ScaleData(seurat_vein_sub, features = all.genes)
+
+vein_markers <- FindMarkers(seurat_vein_sub, 
+                              ident.1 = "Vein ctrl",
+                              ident.2 = "Vein SOXF KD")
+
+# save DEGs
+write.csv(vein_markers, "K-SU_vein_markers.csv")
+
+vein_pos_markers <- vein_markers[vein_markers$avg_log2FC>0, ]
+vein_neg_markers <- vein_markers[vein_markers$avg_log2FC<0, ]
+
+
+top_vein_pos_genes <- head(rownames(vein_pos_markers[order(vein_pos_markers$p_val_adj), ]), 40)
+top_vein_neg_genes <- head(rownames(vein_neg_markers[order(vein_neg_markers$p_val_adj), ]), 40)
+
+
+DoHeatmap(seurat_vein_sub, 
+          features = c(top_vein_pos_genes, top_vein_neg_genes)) + 
+          NoLegend() +
+          scale_fill_gradient2(high="#A32C31", mid="white", low="#709EC6", midpoint=0) +  # custom colors
+          theme(legend.position = "right")    
+
+# Add a column for significance
+vein_markers$gene <- rownames(vein_markers)
+vein_markers$significance <- "Not Sig"
+vein_markers$significance[vein_markers$p_val < 0.05 & vein_markers$avg_log2FC > 1.5] <- "Up"
+vein_markers$significance[vein_markers$p_val < 0.05 & vein_markers$avg_log2FC < -1.5] <- "Down"
+
+# Volcano plot
+cap_value <- 300
+vein_markers$y_plot <- pmin(-log10(vein_markers$p_val), cap_value)
+vein_markers$is_capped <- -log10(vein_markers$p_val) > cap_value
+
+#====================================================================================
+
+p <- ggplot(vein_markers, aes(x = avg_log2FC, y = y_plot, color = significance)) +
+  geom_point(data = subset(vein_markers, !is_capped), alpha = 0.6) +
+  geom_point(data = subset(vein_markers, is_capped), shape = 25, fill = "white", size = 2) +  # ▼ triangle
+  scale_color_manual(values = c("Up" = "#681C6E", "Down" = "#C262AA", "Not Sig" = "gray")) +
+  labs(
+    x = "Log2 Fold Change",
+    y = "-Log10 P-Value"
+  ) +
+  coord_cartesian(ylim = c(0, cap_value + 20)) +  # Extra space for triangles
+  theme_classic(base_size = 14) +
+  theme(
+    panel.grid = element_blank(),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black"),
+    axis.text = element_text(color = "black"),
+    plot.title = element_text(hjust = 0.5)
+  )
+
+
+p
+
+ggsave("K-SU_vein_volcano.tiff", plot = p, device = "tiff", dpi = 300, width = 7, height = 4, units = "in")
+
+#====================================================================================
+# Plotly for data exploration
+
+# Select top 5 positive and top 5 negative fold change genes
+top_up <- vein_markers[with(vein_markers, order(-avg_log2FC, p_val_adj)), ][1:10, ]
+top_down <- vein_markers[with(vein_markers, order(avg_log2FC, p_val_adj)), ][1:10, ]
+top_peaks <- rbind(top_up, top_down)
+rownames(top_peaks)
+color_map <- c("Up" = "#681C6E", "Down" = "#C262AA", "Not Sig" = "gray")
+
+# Create annotations — use y_plot for placement
+annotations <- list()
+for (i in seq_len(nrow(top_peaks))) {
+  m <- top_peaks[i, ]
+  annotations[[i]] <- list(
+    x = m[["avg_log2FC"]],
+    y = min(-log10(m[["p_val_adj"]]), cap_value),  # use capped y
+    text = rownames(m),
+    xref = "x",
+    yref = "y",
+    showarrow = TRUE,
+    arrowhead = 2,
+    ax = 20,
+    ay = -40
+  )
+}
+
+# Create the plot
+p <- plot_ly(
+  data = vein_markers,
+  x = ~avg_log2FC,
+  y = ~y_plot,
+  text = ~rownames(vein_markers),
+  type = "scatter",
+  color = ~significance,
+  colors = color_map,
+  mode = "markers",
+  marker = list(size = 6)
+) %>%
+  layout(
+    annotations = annotations,
+    yaxis = list(title = "-Log10 Adjusted P-Value", range = c(0, cap_value + 10)),
+    xaxis = list(title = "Log2 Fold Change")
+  )
+
+p
+
+
+
+```
+
+```{r}
+
+rownames(head(vein_markers[vein_markers$avg_log2FC > 1.5 & vein_markers$p_val > 0, ], 100))
+
+vein_markers[c("APLNR", "FLRT2", "PTPRB", "JCAD", "FN1", "CLDN5", "THSD7A", "THBD", "S1PR1", "COL5A2"), ]
+```
+
+### Primed
+
+```{r}
+seurat_primed_sub <- subset(ec_seurat, idents = c("Primed ctrl", "Primed SOXF KD"))
+
+
+seurat_primed_sub <- ScaleData(seurat_primed_sub, features = all.genes)
+
+primed_markers <- FindMarkers(seurat_primed_sub, 
+                              ident.1 = "Primed ctrl",
+                              ident.2 = "Primed SOXF KD")
+
+# save DEGs
+write.csv(primed_markers, "K-SU_primed_markers.csv")
+
+top_primed_genes <- head(rownames(primed_markers[order(primed_markers$p_val_adj), ]), 20)
+
+DoHeatmap(seurat_primed_sub, 
+          features = top_primed_genes) + 
+          NoLegend() +
+          scale_fill_gradient2(high="#A32C31", mid="white", low="#709EC6", midpoint=0) +  # custom colors
+          theme(legend.position = "right")    
+
+# Add a column for significance
+primed_markers$gene <- rownames(primed_markers)
+primed_markers$significance <- "Not Sig"
+primed_markers$significance[primed_markers$p_val < 0.05 & primed_markers$avg_log2FC > 1.5] <- "Up"
+primed_markers$significance[primed_markers$p_val < 0.05 & primed_markers$avg_log2FC < -1.5] <- "Down"
+
+# Volcano plot
+cap_value <- 300
+primed_markers$y_plot <- pmin(-log10(primed_markers$p_val), cap_value)
+primed_markers$is_capped <- -log10(primed_markers$p_val) > cap_value
+
+
+#====================================================================================
+
+
+p <- ggplot(primed_markers, aes(x = avg_log2FC, y = y_plot, color = significance)) +
+  geom_point(data = subset(primed_markers, !is_capped), alpha = 0.6) +
+  geom_point(data = subset(primed_markers, is_capped), shape = 25, fill = "white", size = 2) +  # ▼ triangle
+  scale_color_manual(values = c("Up" = "#7B659D", "Down" = "#BCA5F1", "Not Sig" = "gray")) +
+  labs(
+    x = "Log2 Fold Change",
+    y = "-Log10 P-Value"
+  ) +
+  coord_cartesian(ylim = c(0, cap_value + 20)) +  # Extra space for triangles
+  theme_classic(base_size = 14) +
+  theme(
+    panel.grid = element_blank(),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black"),
+    axis.text = element_text(color = "black"),
+    plot.title = element_text(hjust = 0.5)
+  )
+
+
+p
+
+ggsave("K-SU_primed_volcano.tiff", plot = p, device = "tiff", dpi = 300, width = 7, height = 4, units = "in")
+
+#====================================================================================
+# Plotly for data exploration
+
+# Select top 5 positive and top 5 negative fold change genes
+top_up <- primed_markers[with(primed_markers, order(-avg_log2FC, p_val_adj)), ][1:10, ]
+top_down <- primed_markers[with(primed_markers, order(avg_log2FC, p_val_adj)), ][1:10, ]
+top_peaks <- rbind(top_up, top_down)
+rownames(top_peaks)
+color_map <- c("Up" = "#7B659D", "Down" = "#BCA5F1", "Not Sig" = "gray")
+
+# Create annotations — use y_plot for placement
+annotations <- list()
+for (i in seq_len(nrow(top_peaks))) {
+  m <- top_peaks[i, ]
+  annotations[[i]] <- list(
+    x = m[["avg_log2FC"]],
+    y = min(-log10(m[["p_val_adj"]]), cap_value),  # use capped y
+    text = rownames(m),
+    xref = "x",
+    yref = "y",
+    showarrow = TRUE,
+    arrowhead = 2,
+    ax = 20,
+    ay = -40
+  )
+}
+
+# Create the plot
+p <- plot_ly(
+  data = primed_markers,
+  x = ~avg_log2FC,
+  y = ~y_plot,
+  text = ~rownames(primed_markers),
+  type = "scatter",
+  color = ~significance,
+  colors = color_map,
+  mode = "markers",
+  marker = list(size = 6)
+) %>%
+  layout(
+    annotations = annotations,
+    yaxis = list(title = "-Log10 Adjusted P-Value", range = c(0, cap_value + 10)),
+    xaxis = list(title = "Log2 Fold Change")
+  )
+
+p
+```
+
+## GO term analysis
+
+```{r}
+#===================== clusterProfiler ====================================#
+library(clusterProfiler)
+library(org.Hs.eg.db)
+```
+
+### Artery
+
+```{r}
+cols <- c("Artery ctrl" = "#EA3323", "Primed ctrl" = "#7B659D", 'Vein ctrl' = "#681C6E",  "Artery SOXF KD" = "#EA9787", "Primed SOXF KD" = '#BCA5F1', "Vein SOXF KD" = "#C262AA")
+
+#====================== GSEA =================================#
+# Sort by logFC
+artery_markers_filt <- artery_markers[!is.na(artery_markers$avg_log2FC), ]  # Remove NA logFCs
+gene_list <- artery_markers_filt$avg_log2FC
+names(gene_list) <- rownames(artery_markers_filt)
+gene_list <- sort(gene_list, decreasing = TRUE)
+
+gene_df <- bitr(names(gene_list),
+                fromType = "SYMBOL",
+                toType = "ENTREZID",
+                OrgDb = org.Hs.eg.db)
+
+# Merge to preserve logFC ranks
+gene_df$logFC <- gene_list[gene_df$SYMBOL]
+
+# Create ranked list with ENTREZ IDs
+entrez_gene_list <- gene_df$logFC
+names(entrez_gene_list) <- gene_df$ENTREZID
+entrez_gene_list <- sort(entrez_gene_list, decreasing = TRUE)
+
+gsea_res <- gseGO(geneList = entrez_gene_list,
+                  OrgDb = org.Hs.eg.db,
+                  ont = "BP", 
+                  keyType = "ENTREZID",
+                  minGSSize = 10,
+                  maxGSSize = 2000,
+                  pvalueCutoff = 0.05,
+                  verbose = TRUE)
+
+
+gsea_df <- as.data.frame(gsea_res)
+
+# save GSEA results
+write.csv(gsea_df, "K-SU_artery_gsea_terms.csv")
+
+dotplot(gsea_res, showCategory=30, split=".sign") + facet_grid(.~.sign)
+
+pathways <- c("axon guidance", "cell adhesion", "blood vessel morphogenesis", "angiogenesis", "cell projection morphogenesis", "cell motility", "chromatin remodeling", "DNA metabolic process" )
+selected_terms <- gsea_df[gsea_df$Description %in% pathways, ]
+
+p <- ggplot(selected_terms, aes(x = reorder(Description, NES), y = NES, fill = -log10(p.adjust))) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  theme_minimal() + 
+  scale_fill_gradient(low = "aliceblue", high = "cornflowerblue", limits = c(0, 8)) +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  ) +
+  labs(title = "GSEA - Selected Artery GO Terms", x = "", y = "Normalized Enrichment Score (NES)") +
+  theme(
+    axis.text = element_text(color = "black"),
+    axis.title = element_text(color = "black"),
+    axis.ticks = element_line(color = "black"),
+    axis.line = element_line(color = "black") 
+)
+
+p
+
+
+ggsave("K-SU_artery_bar_gsea.tiff", plot = p, device = "tiff", dpi = 300, width = 4.5, height = 2, units = "in")
+
+
+
+p <- ridgeplot(gsea_res, showCategory = 20, fill = "NES") +
+  scale_fill_gradient2(low = "#EA9787", mid = "white", high = "#EA3323", midpoint = 0) +
+  theme_classic() +
+  theme(
+    panel.grid = element_blank(),       # removes all gridlines
+    axis.line = element_line(color = "black"),
+    axis.text = element_text(color = "black")
+  )
+
+p
+
+ggsave("K-SU_artery_ridge_gsea.tiff", plot = p, device = "tiff", dpi = 300, width = 5, height = 6, units = "in")
+
+
+
+
+```
+
+### Vein
+
+```{r}
+
+# Define threshold (e.g., adjusted p < 0.05)
+sig_genes <- rownames(vein_markers)[vein_markers$p_val_adj < 0.05]
+
+# Create gene universe from all tested genes
+all_genes <- rownames(vein_markers)
+
+# higher in control
+up_sig_genes <- rownames(vein_markers)[vein_markers$p_val_adj < 0.05  & vein_markers$avg_log2FC > 0]
+
+# higher in knockdown
+down_sig_genes <- rownames(vein_markers)[vein_markers$p_val_adj < 0.05  & vein_markers$avg_log2FC < 0]
+
+
+#===================== clusterProfiler ====================================#
+
+
+
+entrez_genes_up <- bitr(up_sig_genes,
+                     fromType = "SYMBOL",
+                     toType = "ENTREZID",
+                     OrgDb = org.Hs.eg.db)
+
+entrez_genes_down <- bitr(down_sig_genes,
+                     fromType = "SYMBOL",
+                     toType = "ENTREZID",
+                     OrgDb = org.Hs.eg.db)
+
+bg_entrez <- bitr(all_genes,
+                  fromType = "SYMBOL",
+                  toType = "ENTREZID",
+                  OrgDb = org.Hs.eg.db)
+
+vein_up_ego <- enrichGO(gene = entrez_genes_up$ENTREZID,
+                universe = bg_entrez$ENTREZID,
+                OrgDb = org.Hs.eg.db,
+                ont = "BP", # Biological Process
+                pAdjustMethod = "BH",
+                pvalueCutoff = 0.05,
+                qvalueCutoff = 0.2,
+                readable = TRUE)
+
+vein_down_ego <- enrichGO(gene = entrez_genes_down$ENTREZID,
+                universe = bg_entrez$ENTREZID,
+                OrgDb = org.Hs.eg.db,
+                ont = "BP", # Biological Process
+                pAdjustMethod = "BH",
+                pvalueCutoff = 0.05,
+                qvalueCutoff = 0.2,
+                readable = TRUE)
+
+dotplot(vein_up_ego, showCategory = 20, font.size = 10, title = "Vein BP")
+dotplot(vein_down_ego, showCategory = 20, font.size = 10, title = "Vein BP")
+
+# Combine data
+up_df <- as.data.frame(vein_up_ego) %>% mutate(direction = "Up")
+down_df <- as.data.frame(vein_down_ego) %>% mutate(direction = "Down")
+
+# Pick top N per direction
+top_n <- 20
+
+up_df_top <- up_df %>%
+  arrange(p.adjust) %>%
+  slice(1:top_n)
+
+down_df_top <- down_df %>%
+  arrange(p.adjust) %>%
+  slice(1:top_n)
+
+
+# Factor ordering for y-axis
+up_df_top$Description <- factor(up_df_top$Description, levels = rev(up_df_top$Description))
+down_df_top$Description <- factor(down_df_top$Description, levels = rev(down_df_top$Description))
+
+# Ensure GeneRatio is numeric
+up_df_top$GeneRatio <- sapply(up_df_top$GeneRatio, function(x) eval(parse(text = x)))
+down_df_top$GeneRatio <- sapply(down_df_top$GeneRatio, function(x) eval(parse(text = x)))
+
+# Order GO terms by GeneRatio (largest on top)
+up_df_top <- up_df_top %>%
+  arrange(GeneRatio) %>%
+  mutate(Description = factor(Description, levels = Description))
+down_df_top <- down_df_top %>%
+  arrange(GeneRatio) %>%
+  mutate(Description = factor(Description, levels = Description))
+
+# UP-regulated plot
+p_up <- ggplot(up_df_top, aes(x = GeneRatio, y = Description, size = Count, color = -log10(p.adjust))) +
+  geom_point() +
+  scale_color_gradient(low = "coral1", high = "firebrick") +
+  theme_minimal(base_size = 14) +
+  labs(title = "GO Enrichment of Vein Ctrl vs TKD up Genes",
+       x = "Gene Ratio",
+       y = NULL,
+       color = expression(-log[10](adjusted~p))) +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),  # ⬅️ vertical GeneRatio labels
+    panel.grid.major.y = element_blank()
+  )
+p_up
+# DOWN-regulated plot
+p_down <- ggplot(down_df_top, aes(x = GeneRatio, y = Description, size = Count, color = -log10(p.adjust))) +
+  geom_point() +
+  scale_color_gradient(low = "cornflowerblue", high = "blue4") +
+  theme_minimal(base_size = 14) +
+  labs(title = "GO Enrichment of Vein Ctrl vs TKD down Genes",
+       x = "Gene Ratio",
+       y = NULL,
+       color = expression(-log[10](adjusted~p))) +
+  theme(
+    axis.text.x = element_text(angle = 0, hjust = 0.5),
+    panel.grid.major.y = element_blank()
+  )
+p_down
+ggsave("go_vein_upregulated.pdf", plot = p_up, width = 8.5, height = 4.5)
+ggsave("go_vein_downregulated.pdf", plot = p_down, width = 10, height = 4.5)
+
+```
+
+```{r}
+#====================== GSEA =================================#
+cols <- c("Artery ctrl" = "#EA3323", "Primed ctrl" = "#7B659D", 'Vein ctrl' = "#681C6E",  "Artery SOXF KD" = "#EA9787", "Primed SOXF KD" = '#BCA5F1', "Vein SOXF KD" = "#C262AA")
+
+# Sort by logFC
+vein_markers_filt <- vein_markers[!is.na(vein_markers$avg_log2FC), ]  # Remove NA logFCs
+gene_list <- vein_markers_filt$avg_log2FC
+names(gene_list) <- rownames(vein_markers_filt)
+gene_list <- sort(gene_list, decreasing = TRUE)
+
+gene_df <- bitr(names(gene_list),
+                fromType = "SYMBOL",
+                toType = "ENTREZID",
+                OrgDb = org.Hs.eg.db)
+
+# Merge to preserve logFC ranks
+gene_df$logFC <- gene_list[gene_df$SYMBOL]
+
+# Create ranked list with ENTREZ IDs
+entrez_gene_list <- gene_df$logFC
+names(entrez_gene_list) <- gene_df$ENTREZID
+entrez_gene_list <- sort(entrez_gene_list, decreasing = TRUE)
+
+gsea_res <- gseGO(geneList = entrez_gene_list,
+                  OrgDb = org.Hs.eg.db,
+                  ont = "BP", 
+                  keyType = "ENTREZID",
+                  minGSSize = 10,
+                  maxGSSize = 2000,
+                  pvalueCutoff = 0.05,
+                  verbose = TRUE)
+
+
+gsea_df <- as.data.frame(gsea_res)
+
+# save GSEA results
+write.csv(gsea_df, "K-SU_vein_gsea_terms.csv")
+
+dotplot(gsea_res, showCategory=30, split=".sign") + facet_grid(.~.sign)
+
+pathways <- c("regulation of cell-cell adhesion mediated by cadherin", "regulation of endothelial cell differentiation", "endothelium development", "blood vessel endothelial cell migration", "cell junction assembly", "innate immune response" , "inflammatory response", "tumor necrosis factor production")
+
+selected_terms <- gsea_df[gsea_df$Description %in% pathways, ]
+selected_terms$Description <- gsub("regulation of cell-cell adhesion mediated by cadherin", "regulation of cell-cell adhesion\nmediated by cadherin", selected_terms$Description)
+
+p <- ggplot(selected_terms, aes(x = reorder(Description, NES), y = NES, fill = -log10(p.adjust))) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  theme_minimal() + 
+  scale_fill_gradient(low = "aliceblue", high = "cornflowerblue", limits = c(0, 8)) +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  ) +
+  labs(title = "GSEA - Selected Vein GO Terms", x = "", y = "Normalized Enrichment Score (NES)") +
+  theme(
+    axis.text = element_text(color = "black"),
+    axis.title = element_text(color = "black"),
+    axis.ticks = element_line(color = "black"),
+    axis.line = element_line(color = "black") 
+)
+
+p
+
+ggsave("K-SU_vein_bar_gsea.tiff", plot = p, device = "tiff", dpi = 300, width = 5, height = 2, units = "in")
+
+
+p <- ridgeplot(gsea_res, showCategory = 15, fill = "NES") +
+  scale_fill_gradient2(low = "#C262AA", mid = "white", high = "#681C6E", midpoint = 0) +
+  theme_classic() +
+  theme(
+    panel.grid = element_blank(),       # removes all gridlines
+    axis.line = element_line(color = "black"),
+    axis.text = element_text(color = "black")
+  )
+
+p
+
+ggsave("K-SU_vein_ridge_gsea.tiff", plot = p, device = "tiff", dpi = 300, width = 5, height = 6, units = "in")
+
+
+```
+
+### Primed
+
+```{r}
+#====================== GSEA =================================#
+cols <- c("Artery ctrl" = "#EA3323", "Primed ctrl" = "#7B659D", 'Vein ctrl' = "#681C6E",  "Artery SOXF KD" = "#EA9787", "Primed SOXF KD" = '#BCA5F1', "Vein SOXF KD" = "#C262AA")
+
+# Sort by logFC
+primed_markers_filt <- primed_markers[!is.na(primed_markers$avg_log2FC), ]  # Remove NA logFCs
+gene_list <- primed_markers_filt$avg_log2FC
+names(gene_list) <- rownames(primed_markers_filt)
+gene_list <- sort(gene_list, decreasing = TRUE)
+
+gene_df <- bitr(names(gene_list),
+                fromType = "SYMBOL",
+                toType = "ENTREZID",
+                OrgDb = org.Hs.eg.db)
+
+# Merge to preserve logFC ranks
+gene_df$logFC <- gene_list[gene_df$SYMBOL]
+
+# Create ranked list with ENTREZ IDs
+entrez_gene_list <- gene_df$logFC
+names(entrez_gene_list) <- gene_df$ENTREZID
+entrez_gene_list <- sort(entrez_gene_list, decreasing = TRUE)
+
+gsea_res <- gseGO(geneList = entrez_gene_list,
+                  OrgDb = org.Hs.eg.db,
+                  ont = "BP", 
+                  keyType = "ENTREZID",
+                  minGSSize = 10,
+                  maxGSSize = 2000,
+                  pvalueCutoff = 0.05,
+                  verbose = TRUE)
+
+
+gsea_df <- as.data.frame(gsea_res)
+
+# save GSEA results
+write.csv(gsea_df, "K-SU_primed_gsea_terms.csv")
+
+dotplot(gsea_res, showCategory=30, split=".sign") + facet_grid(.~.sign)
+
+pathways <- c("axon guidance","cell projection morphogenesis", "endothelium development", "blood vessel development", "angiogenesis", "developmental cell growth", "immune system process", "regulation of inflammatory response" )
+selected_terms <- gsea_df[gsea_df$Description %in% pathways, ]
+
+p <- ggplot(selected_terms, aes(x = reorder(Description, NES), y = NES, fill = -log10(p.adjust))) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  theme_minimal() + 
+  scale_fill_gradient(low = "aliceblue", high = "cornflowerblue", limits = c(0, 8)) +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  ) +
+  labs(title = "GSEA - Selected Primed GO Terms", x = "", y = "Normalized Enrichment Score (NES)") +
+  theme(
+    axis.text = element_text(color = "black"),
+    axis.title = element_text(color = "black"),
+    axis.ticks = element_line(color = "black"),
+    axis.line = element_line(color = "black") 
+)
+
+p
+
+ggsave("K-SU_primed_bar_gsea.tiff", plot = p, device = "tiff", dpi = 300, width = 5, height = 2, units = "in")
+
+
+p <- ridgeplot(gsea_res, showCategory = 15, fill = "NES") +
+  scale_fill_gradient2(low = "#BCA5F1", mid = "white", high = "#7B659D", midpoint = 0) +
+  theme_classic() +
+  theme(
+    panel.grid = element_blank(),       # removes all gridlines
+    axis.line = element_line(color = "black"),
+    axis.text = element_text(color = "black")
+  )
+
+p
+
+ggsave("K-SU_primed_ridge_gsea.tiff", plot = p, device = "tiff", dpi = 300, width = 5, height = 6, units = "in")
+
+```
+
+# Module score
+
+```{r}
+av_seurat <- AddModuleScore(object = av_seurat, features = list(c("GJA4", "UNC5B", "DLL4", "MECOM", "HEY1", "EFNB2", "EPAS1", "CXCR4", "IGFBP3")), name = "Hou_artery_onlyEC")
+av_seurat <- AddModuleScore(object = av_seurat, features = list(c("NR2F2", "NRP2", "APLNR", "FLRT2")), name = "Hou_vein_onlyEC")
+
+Idents(av_seurat) <- factor(Idents(av_seurat), levels = c("Artery ctrl",  "Artery SOXF KD", 'Vein ctrl', "Vein SOXF KD"))
+
+                            
+p <- VlnPlot(av_seurat, 
+             features = c("Hou_artery_onlyEC1", "Hou_vein_onlyEC1"), 
+             pt.size=0, 
+             idents=c("Artery ctrl",  "Artery SOXF KD", 'Vein ctrl', "Vein SOXF KD"),
+             cols = c("Artery ctrl" = "#EA3323",  "Artery SOXF KD" = "#EA9787",   'Vein ctrl' = "#681C6E", "Vein SOXF KD" = "#C262AA"))
+
+
+
+as.data.frame(c(as.data.frame(av_seurat$orig.ident), as.data.frame(av_seurat$Hou_artery_onlyEC1)))
+modules <- as.data.frame(c(as.data.frame(av_seurat$Hou_artery_onlyEC1), as.data.frame(av_seurat$Hou_vein_onlyEC1)))
+library(tidyr)
+
+artery_module <- av_seurat@meta.data[, c("Hou_artery_onlyEC1", "orig.ident")]
+artery_module_list <- split(artery_module$Hou_artery_onlyEC1, artery_module$orig.ident)
+artery_module_df <- map_dfr(artery_module_list, ~as_data_frame(t(.)))
+artery_module_df <- as_data_frame(t(artery_module_df))
+names(artery_module_df) <- names(artery_module_list)
+
+vein_module <- av_seurat@meta.data[, c("Hou_vein_onlyEC1", "orig.ident")]
+vein_module_list <- split(vein_module$Hou_vein_onlyEC1, vein_module$orig.ident)
+vein_module_df <- map_dfr(vein_module_list, ~as_data_frame(t(.)))
+vein_module_df <- as_data_frame(t(vein_module_df))
+names(vein_module_df) <- names(vein_module_list)
+
+write.csv(artery_module_df, "K-SU_artery_module_scores.csv")
+write.csv(vein_module_df, "K-SU_vein_module_scores.csv")
+
+ggsave("K-SU_module_scores_EC_only.tiff", 
+       plot = p, 
+       device = "tiff", 
+       dpi = 300, width = 7, height = 3.5, units = "in")
+```
+
+```{r}
+cols <- c("Artery ctrl" = "#EA3323", "Primed ctrl" = "#7B659D", 'Vein ctrl' = "#681C6E",  "Artery SOXF KD" = "#EA9787", "Primed SOXF KD" = '#BCA5F1', "Vein SOXF KD" = "#C262AA")
+
+ec_seurat <- AddModuleScore(object = ec_seurat, features = list(c("GJA4", "UNC5B", "DLL4", "MECOM", "HEY1", "EFNB2", "EPAS1", "CXCR4", "IGFBP3")), name = "Hou_artery_onlyEC")
+ec_seurat <- AddModuleScore(object = ec_seurat, features = list(c("NR2F2", "NRP2", "APLNR", "FLRT2")), name = "Hou_vein_onlyEC")
+
+Idents(ec_seurat) <- factor(Idents(ec_seurat), levels = c("Artery ctrl", "Artery SOXF KD", "Primed ctrl", "Primed SOXF KD", 'Vein ctrl', "Vein SOXF KD"))
+                            
+p <- VlnPlot(ec_seurat, 
+             features = c("Hou_artery_onlyEC1", "Hou_vein_onlyEC1"), 
+             pt.size=0, 
+             idents=c("Artery ctrl",  "Artery SOXF KD", "Primed ctrl", "Primed SOXF KD", 'Vein ctrl', "Vein SOXF KD"),
+             cols = cols)
+
+
+p
+
+as.data.frame(c(as.data.frame(ec_seurat$orig.ident), as.data.frame(ec_seurat$Hou_artery_onlyEC1)))
+modules <- as.data.frame(c(as.data.frame(ec_seurat$Hou_artery_onlyEC1), as.data.frame(ec_seurat$Hou_vein_onlyEC1)))
+library(tidyr)
+library(purrr)
+
+artery_module <- ec_seurat@meta.data[, c("Hou_artery_onlyEC1", "orig.ident")]
+artery_module_list <- split(artery_module$Hou_artery_onlyEC1, artery_module$orig.ident)
+artery_module_df <- map_dfr(artery_module_list, ~as_data_frame(t(.)))
+artery_module_df <- as_data_frame(t(artery_module_df))
+names(artery_module_df) <- names(artery_module_list)
+
+vein_module <- ec_seurat@meta.data[, c("Hou_vein_onlyEC1", "orig.ident")]
+vein_module_list <- split(vein_module$Hou_vein_onlyEC1, vein_module$orig.ident)
+vein_module_df <- map_dfr(vein_module_list, ~as_data_frame(t(.)))
+vein_module_df <- as_data_frame(t(vein_module_df))
+names(vein_module_df) <- names(vein_module_list)
+
+write.csv(artery_module_df, "K-SU_artery_module_scores_all_ecs.csv")
+write.csv(vein_module_df, "K-SU_vein_module_scores_all_ecs.csv")
+
+ggsave("K-SU_module_scores_all_ECs.tiff", 
+       plot = p, 
+       device = "tiff", 
+       dpi = 300, width = 7, height = 3.5, units = "in")
+```
+
+# Knockdown efficiency
+
+```{r}
+
+p <-DimPlot(av_seurat,  cols=cols, reduction = "umap")
+p
+
+goi = c('PECAM1', "PKP2")
+
+
+f <-FeaturePlot(av_seurat, features =c("SOX17", "SOX7", "SOX18"), reduction = "umap")
+f
+
+
+v <-VlnPlot(av_seurat, features =c("SOX17", "SOX7", "SOX18"),  pt.size=0,         
+            idents=c("Artery ctrl",  "Artery SOXF KD", 'Vein ctrl', "Vein SOXF KD"),
+            cols = c("Artery ctrl" = "#EA3323",  "Artery SOXF KD" = "#EA9787",   'Vein ctrl' = "#681C6E", "Vein SOXF KD" = "#C262AA")
+)
+v
+```
